@@ -22,6 +22,30 @@ enum JobStatus {
   RETRYING
 }
 
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  extensions = [vector]
+}
+
+enum SourceHealth {
+  HEALTHY
+  COOLDOWN
+  HALF_OPEN
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  FAILED
+  COMPLETED
+  RETRYING
+}
+
 enum EmbeddingStatus {
   PENDING
   GENERATED
@@ -29,11 +53,12 @@ enum EmbeddingStatus {
 }
 
 model Source {
-  id       String       @id @default(uuid())
-  name     String       @unique // pubmed, arxiv, semanticscholar
-  health   SourceHealth @default(HEALTHY)
-  cooldown DateTime?
-  papers   Paper[]
+  id            String              @id @default(uuid())
+  name          String              @unique // pubmed, arxiv, semanticscholar
+  health        SourceHealth        @default(HEALTHY)
+  cooldown      DateTime?
+  papers        Paper[]
+  healthMetrics SourceHealthMetric?
 }
 
 model ScrapeJob {
@@ -148,4 +173,48 @@ model ReportVersion {
   createdAt             DateTime  @default(now())
 
   @@unique([reportId, versionNumber])
+}
+
+model ResearchTopicCache {
+  id          String   @id @default(uuid())
+  topic       String   @unique
+  lastScraped DateTime @default(now())
+  paperCount  Int      @default(0)
+  status      String   @default("FRESH") // e.g. FRESH, STALE, SCRAPING
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model SourceHealthMetric {
+  id                String    @id @default(uuid())
+  sourceId          String    @unique
+  source            Source    @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  successRate       Float     @default(100.0)
+  avgResponseTimeMs Int       @default(0)
+  lastSuccess       DateTime?
+  lastFailure       DateTime?
+  updatedAt         DateTime  @updatedAt
+}
+
+model JobEvent {
+  id        String   @id @default(uuid())
+  jobId     String
+  type      String   // e.g. INFO, WARNING, ERROR, PROGRESS
+  message   String
+  metadata  Json?
+  createdAt DateTime @default(now())
+
+  @@index([jobId])
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  action    String
+  resource  String
+  metadata  Json?
+  timestamp DateTime @default(now())
+
+  @@index([userId])
+  @@index([action])
 }
