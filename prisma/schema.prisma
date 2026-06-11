@@ -92,3 +92,60 @@ model PaperAuthor {
 
   @@id([paperId, authorId])
 }
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  role      String   @default("USER")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sessions  UserSession[]
+  reports   Report[]
+}
+
+model UserSession {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  revoked   Boolean  @default(false)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([token])
+}
+
+model Report {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  topic     String
+  status    String   @default("DRAFT")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  versions  ReportVersion[]
+
+  @@index([userId])
+}
+
+model ReportVersion {
+  id                    String    @id @default(uuid())
+  reportId              String
+  report                Report    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  versionNumber         Int
+  status                String    @default("QUEUED") // QUEUED, GENERATING, COMPLETED, FAILED
+  content               String?
+  generationStartedAt   DateTime?
+  generationCompletedAt DateTime?
+  errorMessage          String?
+  createdAt             DateTime  @default(now())
+
+  @@unique([reportId, versionNumber])
+}
