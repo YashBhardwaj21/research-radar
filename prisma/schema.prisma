@@ -93,6 +93,10 @@ model Paper {
   pipelineVersion  String?
   metadata         Json?
 
+  authorSearch     String?
+  datasetSearch    String?
+  methodSearch     String?
+
   authors          PaperAuthor[]
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
