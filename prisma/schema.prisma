@@ -38,11 +38,15 @@ enum SourceHealth {
   HALF_OPEN
 }
 
-enum JobStatus {
+enum JobPhase {
   PENDING
-  RUNNING
-  FAILED
+  RETRIEVAL
+  EXTRACTION
+  RESOLUTION
+  GRAPH_WRITE
+  SYNTHESIS
   COMPLETED
+  FAILED
   RETRYING
 }
 
@@ -92,7 +96,7 @@ model Source {
 
 model ScrapeJob {
   id         String    @id
-  status     JobStatus @default(PENDING)
+  phase      JobPhase  @default(PENDING)
   retries    Int       @default(0)
   startedAt  DateTime  @default(now())
   finishedAt DateTime?
@@ -127,6 +131,8 @@ model Paper {
   methodSearch     String?
 
   authors          PaperAuthor[]
+  rawExtractions   ExtractedEntityRaw[]
+  
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
@@ -328,3 +334,25 @@ model EntityAlias {
   @@index([canonicalEntityId])
   @@index([alias])
 }
+
+model ExtractionRun {
+  id              String   @id @default(uuid())
+  modelVersion    String
+  promptVersion   String
+  graphVersion    String
+  affectedPapers  Int      @default(0)
+  createdAt       DateTime @default(now())
+}
+
+model ExtractedEntityRaw {
+  id            String   @id @default(uuid())
+  paperId       String
+  paper         Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  rawOutput     Json
+  modelName     String
+  promptVersion String
+  createdAt     DateTime @default(now())
+
+  @@index([paperId])
+}
+
