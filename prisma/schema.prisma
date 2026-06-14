@@ -71,6 +71,16 @@ enum ResolutionSource {
   INTERNAL_LLM
 }
 
+enum ReportSectionType {
+  METHODOLOGY
+  KEY_FINDINGS
+  DATASET_TABLES
+  REFERENCES
+  LIMITATIONS
+  FUTURE_WORK
+  OTHER
+}
+
 model Source {
   id            String              @id @default(uuid())
   name          String              @unique // pubmed, arxiv, semanticscholar
@@ -189,13 +199,59 @@ model ReportVersion {
   report                Report    @relation(fields: [reportId], references: [id], onDelete: Cascade)
   versionNumber         Int
   status                String    @default("QUEUED") // QUEUED, GENERATING, COMPLETED, FAILED
-  content               String?
+  
+  executiveSummary      String?
+  metadata              Json?
+  
   generationStartedAt   DateTime?
   generationCompletedAt DateTime?
   errorMessage          String?
   createdAt             DateTime  @default(now())
 
+  sections              ReportSection[]
+  datasetSummaries      ReportDatasetSummary[]
+  influentialPapers     ReportInfluentialPaper[]
+
   @@unique([reportId, versionNumber])
+}
+
+model ReportSection {
+  id              String            @id @default(uuid())
+  reportVersionId String
+  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
+  type            ReportSectionType
+  title           String?
+  content         Json              // Structured content for rich UI rendering
+  orderIndex      Int               @default(0)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([reportVersionId])
+}
+
+model ReportDatasetSummary {
+  id              String            @id @default(uuid())
+  reportVersionId String
+  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
+  datasetId       String            // CanonicalEntity ID
+  usageCount      Int               @default(0)
+  summary         String?
+  createdAt       DateTime          @default(now())
+
+  @@index([reportVersionId])
+}
+
+model ReportInfluentialPaper {
+  id              String            @id @default(uuid())
+  reportVersionId String
+  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
+  paperId         String            // Paper ID
+  citationCount   Int               @default(0)
+  relevanceScore  Float             @default(0.0)
+  summary         String?
+  createdAt       DateTime          @default(now())
+
+  @@index([reportVersionId])
 }
 
 model ResearchTopicCache {
