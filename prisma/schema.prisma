@@ -52,6 +52,25 @@ enum EmbeddingStatus {
   FAILED
 }
 
+enum EntityType {
+  AUTHOR
+  DATASET
+  METHOD
+  INSTITUTION
+}
+
+enum ResolutionSource {
+  ORCID
+  ROR
+  WIKIDATA
+  OPENML
+  ZENODO
+  HUGGING_FACE
+  KAGGLE
+  UCI
+  INTERNAL_LLM
+}
+
 model Source {
   id            String              @id @default(uuid())
   name          String              @unique // pubmed, arxiv, semanticscholar
@@ -221,4 +240,35 @@ model AuditLog {
 
   @@index([userId])
   @@index([action])
+}
+
+model CanonicalEntity {
+  id               String           @id @default(uuid())
+  type             EntityType
+  canonicalName    String
+  externalId       String?          // e.g., ORCID string, Wikidata Q-code
+  resolutionSource ResolutionSource?
+  confidence       Float            @default(1.0)
+  version          String           @default("1.0")
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  aliases          EntityAlias[]
+
+  @@unique([type, canonicalName])
+  @@index([type])
+  @@index([externalId])
+}
+
+model EntityAlias {
+  id                String          @id @default(uuid())
+  canonicalEntityId String
+  canonicalEntity   CanonicalEntity @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
+  alias             String
+  source            String          // The raw source it was found in (e.g. arXiv paper id)
+  confidence        Float           @default(1.0)
+  createdAt         DateTime        @default(now())
+
+  @@index([canonicalEntityId])
+  @@index([alias])
 }
