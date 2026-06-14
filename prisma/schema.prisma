@@ -56,6 +56,12 @@ enum EmbeddingStatus {
   FAILED
 }
 
+enum EmbeddingSourceType {
+  PAPER_CHUNK
+  PAPER_SUMMARY
+  REPORT
+}
+
 enum EntityType {
   AUTHOR
   DATASET
@@ -114,8 +120,6 @@ model Paper {
   sourceId        String
   source          Source          @relation(fields: [sourceId], references: [id])
 
-  // 768 dimensions for nomic-embed-text
-  embedding        Unsupported("vector(768)")?
   embeddingStatus  EmbeddingStatus @default(PENDING)
 
   // Provenance & Diagnostics
@@ -132,6 +136,7 @@ model Paper {
 
   authors          PaperAuthor[]
   rawExtractions   ExtractedEntityRaw[]
+  citationStats    PaperCitationStat[]
   
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
@@ -352,6 +357,31 @@ model ExtractedEntityRaw {
   modelName     String
   promptVersion String
   createdAt     DateTime @default(now())
+
+  @@index([paperId])
+}
+
+model DocumentEmbedding {
+  id              String               @id @default(uuid())
+  sourceType      EmbeddingSourceType
+  sourceId        String               // Paper ID or Report ID
+  chunkIndex      Int?
+  content         String
+  embedding       Unsupported("vector(768)")
+  modelVersion    String
+  createdAt       DateTime             @default(now())
+
+  @@index([sourceId])
+  @@index([sourceType])
+}
+
+model PaperCitationStat {
+  id              String   @id @default(uuid())
+  paperId         String
+  paper           Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  citationCount   Int
+  source          String
+  capturedAt      DateTime @default(now())
 
   @@index([paperId])
 }
