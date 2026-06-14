@@ -69,16 +69,14 @@ enum EntityType {
   INSTITUTION
 }
 
-enum ResolutionSource {
-  ORCID
-  ROR
-  WIKIDATA
-  OPENML
-  ZENODO
-  HUGGING_FACE
-  KAGGLE
-  UCI
-  INTERNAL_LLM
+model ResolutionRegistry {
+  id        String   @id @default(uuid())
+  name      String   @unique // ORCID, ROR, Wikidata, OpenML, Zenodo, HuggingFace
+  url       String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  entities  CanonicalEntity[]
 }
 
 enum ReportSectionType {
@@ -310,17 +308,19 @@ model AuditLog {
 }
 
 model CanonicalEntity {
-  id               String           @id @default(uuid())
-  type             EntityType
-  canonicalName    String
-  externalId       String?          // e.g., ORCID string, Wikidata Q-code
-  resolutionSource ResolutionSource?
-  confidence       Float            @default(1.0)
-  version          String           @default("1.0")
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
+  id                   String              @id @default(uuid())
+  type                 EntityType
+  canonicalName        String
+  externalId           String?             // e.g., ORCID string, Wikidata Q-code
+  resolutionRegistryId String?
+  resolutionRegistry   ResolutionRegistry? @relation(fields: [resolutionRegistryId], references: [id])
+  confidence           Float               @default(1.0)
+  version              String              @default("1.0")
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
 
-  aliases          EntityAlias[]
+  aliases              EntityAlias[]
+  metadata             EntityMetadata?
 
   @@unique([type, canonicalName])
   @@index([type])
@@ -385,4 +385,14 @@ model PaperCitationStat {
 
   @@index([paperId])
 }
+
+model EntityMetadata {
+  id                String          @id @default(uuid())
+  canonicalEntityId String          @unique
+  canonicalEntity   CanonicalEntity @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
+  metadata          Json
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+}
+
 
