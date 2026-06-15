@@ -117,6 +117,10 @@ model Paper {
   year            Int?
   sourceId        String
   source          Source          @relation(fields: [sourceId], references: [id])
+  venueId         String?
+  venue           Venue?          @relation(fields: [venueId], references: [id])
+  publisherId     String?
+  publisher       Publisher?      @relation(fields: [publisherId], references: [id])
 
   embeddingStatus  EmbeddingStatus @default(PENDING)
 
@@ -393,6 +397,20 @@ model EntityMetadata {
   metadata          Json
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
+}
+
+model Venue {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  papers    Paper[]
+  createdAt DateTime @default(now())
+}
+
+model Publisher {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  papers    Paper[]
+  createdAt DateTime @default(now())
 }
 
 
