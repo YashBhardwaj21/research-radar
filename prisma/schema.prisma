@@ -38,13 +38,9 @@ enum SourceHealth {
   HALF_OPEN
 }
 
-enum JobPhase {
+enum JobStatus {
   PENDING
-  RETRIEVAL
-  EXTRACTION
-  RESOLUTION
-  GRAPH_WRITE
-  SYNTHESIS
+  RUNNING
   COMPLETED
   FAILED
   RETRYING
@@ -99,12 +95,14 @@ model Source {
 }
 
 model ScrapeJob {
-  id         String    @id
-  phase      JobPhase  @default(PENDING)
-  retries    Int       @default(0)
-  startedAt  DateTime  @default(now())
+  id         String     @id
+  status     JobStatus  @default(PENDING)
+  retries    Int        @default(0)
+  startedAt  DateTime   @default(now())
   finishedAt DateTime?
   workerId   String?
+
+  phases     JobPhase[]
 }
 
 model Paper {
@@ -141,6 +139,8 @@ model Paper {
   citationStats    PaperCitationStat[]
   content          PaperContent?
   file             PaperFile?
+  graphSync        PaperGraphSync?
+  savedByUsers     UserLibrary[]
   
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
@@ -174,8 +174,9 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  sessions  UserSession[]
-  reports   Report[]
+  sessions    UserSession[]
+  reports     Report[]
+  savedPapers UserLibrary[]
 }
 
 model UserSession {
@@ -204,6 +205,7 @@ model Report {
   updatedAt DateTime @updatedAt
 
   versions  ReportVersion[]
+  shares    ReportShare[]
 
   @@index([userId])
 }
@@ -226,6 +228,7 @@ model ReportVersion {
   sections              ReportSection[]
   datasetSummaries      ReportDatasetSummary[]
   influentialPapers     ReportInfluentialPaper[]
+  methodSummaries       ReportMethodSummary[]
 
   @@unique([reportId, versionNumber])
 }
@@ -435,4 +438,62 @@ model PaperFile {
   mimeType    String   @default("application/pdf")
   sizeBytes   Int?
   createdAt   DateTime @default(now())
+}
+
+model JobPhase {
+  id          String    @id @default(uuid())
+  jobId       String
+  job         ScrapeJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  phase       String    // "RETRIEVAL", "EXTRACTION", "RESOLUTION", "GRAPH_WRITE", "SYNTHESIS"
+  status      String    @default("PENDING") // "PENDING", "RUNNING", "COMPLETED", "FAILED"
+  startedAt   DateTime?
+  completedAt DateTime?
+  error       String?
+
+  @@index([jobId])
+  @@unique([jobId, phase])
+}
+
+model PaperGraphSync {
+  id        String    @id @default(uuid())
+  paperId   String    @unique
+  paper     Paper     @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  syncedAt  DateTime?
+  status    String    @default("PENDING") // PENDING, SYNCED, FAILED
+  error     String?
+  version   String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+model ReportMethodSummary {
+  id              String            @id @default(uuid())
+  reportVersionId String
+  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
+  methodId        String            // CanonicalEntity ID
+  usageCount      Int               @default(0)
+  summary         String?
+  createdAt       DateTime          @default(now())
+
+  @@index([reportVersionId])
+}
+
+model ReportShare {
+  id        String    @id @default(uuid())
+  reportId  String
+  report    Report    @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  token     String    @unique
+  expiresAt DateTime?
+  createdAt DateTime  @default(now())
+}
+
+model UserLibrary {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  paperId   String
+  paper     Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  savedAt   DateTime @default(now())
+
+  @@unique([userId, paperId])
 }
