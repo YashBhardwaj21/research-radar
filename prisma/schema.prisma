@@ -5,30 +5,7 @@ generator client {
 
 datasource db {
   provider   = "postgresql"
-  extensions = [vector]
-}
-
-enum SourceHealth {
-  HEALTHY
-  COOLDOWN
-  HALF_OPEN
-}
-
-enum JobStatus {
-  PENDING
-  RUNNING
-  FAILED
-  COMPLETED
-  RETRYING
-}
-
-generator client {
-  provider        = "prisma-client-js"
-  previewFeatures = ["postgresqlExtensions"]
-}
-
-datasource db {
-  provider   = "postgresql"
+  url        = env("POSTGRES_URL")
   extensions = [vector]
 }
 
@@ -44,6 +21,21 @@ enum JobStatus {
   COMPLETED
   FAILED
   RETRYING
+}
+
+enum PhaseName {
+  RETRIEVAL
+  EXTRACTION
+  RESOLUTION
+  GRAPH_WRITE
+  SYNTHESIS
+}
+
+enum PhaseStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
 }
 
 enum EmbeddingStatus {
@@ -63,6 +55,11 @@ enum EntityType {
   DATASET
   METHOD
   INSTITUTION
+  TOPIC
+  RESEARCH_AREA
+  VENUE
+  PUBLISHER
+  KEYWORD
 }
 
 model ResolutionRegistry {
@@ -72,7 +69,7 @@ model ResolutionRegistry {
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
 
-  entities  CanonicalEntity[]
+  entityResolutions EntityResolutionSource[]
 }
 
 enum ReportSectionType {
@@ -95,14 +92,19 @@ model Source {
 }
 
 model ScrapeJob {
-  id         String     @id
-  status     JobStatus  @default(PENDING)
-  retries    Int        @default(0)
-  startedAt  DateTime   @default(now())
-  finishedAt DateTime?
-  workerId   String?
+  id              String     @id
+  topic           String
+  userId          String?
+  status          JobStatus  @default(PENDING)
+  totalPapers     Int        @default(0)
+  completedPapers Int        @default(0)
+  failedPapers    Int        @default(0)
+  retries         Int        @default(0)
+  startedAt       DateTime   @default(now())
+  finishedAt      DateTime?
+  workerId        String?
 
-  phases     JobPhase[]
+  phases          JobPhase[]
 }
 
 model Paper {
@@ -139,8 +141,10 @@ model Paper {
   citationStats    PaperCitationStat[]
   content          PaperContent?
   file             PaperFile?
+  chunks           PaperChunk[]
   graphSync        PaperGraphSync?
   savedByUsers     UserLibrary[]
+  influentialInReports ReportInfluentialPaper[]
   
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
@@ -168,9 +172,9 @@ model PaperAuthor {
 
 model User {
   id        String   @id @default(uuid())
-  email     String   @unique
-  password  String
-  role      String   @default("USER")
+  email        String   @unique
+  passwordHash String
+  role         String   @default("USER")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -183,16 +187,16 @@ model UserSession {
   id        String   @id @default(uuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  token     String   @unique
-  ipAddress String?
-  userAgent String?
-  revoked   Boolean  @default(false)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  refreshTokenHash String   @unique
+  ipAddress        String?
+  userAgent        String?
+  revoked          Boolean  @default(false)
+  expiresAt        DateTime
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   @@index([userId])
-  @@index([token])
+  @@index([refreshTokenHash])
 }
 
 model Report {
@@ -251,7 +255,8 @@ model ReportDatasetSummary {
   id              String            @id @default(uuid())
   reportVersionId String
   reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  datasetId       String            // CanonicalEntity ID
+  datasetId       String
+  dataset         CanonicalEntity   @relation("ReportDataset", fields: [datasetId], references: [id])
   usageCount      Int               @default(0)
   summary         String?
   createdAt       DateTime          @default(now())
@@ -263,7 +268,8 @@ model ReportInfluentialPaper {
   id              String            @id @default(uuid())
   reportVersionId String
   reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  paperId         String            // Paper ID
+  paperId         String
+  paper           Paper             @relation(fields: [paperId], references: [id])
   citationCount   Int               @default(0)
   relevanceScore  Float             @default(0.0)
   summary         String?
@@ -320,9 +326,6 @@ model CanonicalEntity {
   id                   String              @id @default(uuid())
   type                 EntityType
   canonicalName        String
-  externalId           String?             // e.g., ORCID string, Wikidata Q-code
-  resolutionRegistryId String?
-  resolutionRegistry   ResolutionRegistry? @relation(fields: [resolutionRegistryId], references: [id])
   confidence           Float               @default(1.0)
   version              String              @default("1.0")
   createdAt            DateTime            @default(now())
@@ -330,10 +333,12 @@ model CanonicalEntity {
 
   aliases              EntityAlias[]
   metadata             EntityMetadata?
+  resolutionSources    EntityResolutionSource[]
+  datasetSummaries     ReportDatasetSummary[]   @relation("ReportDataset")
+  methodSummaries      ReportMethodSummary[]    @relation("ReportMethod")
 
   @@unique([type, canonicalName])
   @@index([type])
-  @@index([externalId])
 }
 
 model EntityAlias {
@@ -373,9 +378,11 @@ model ExtractedEntityRaw {
 model DocumentEmbedding {
   id              String               @id @default(uuid())
   sourceType      EmbeddingSourceType
-  sourceId        String               // Paper ID or Report ID
+  sourceId        String               // Paper ID, Chunk ID, or Report ID
   chunkIndex      Int?
   content         String
+  // HNSW Index required for production:
+  // CREATE INDEX embedding_hnsw_idx ON "DocumentEmbedding" USING hnsw (embedding vector_cosine_ops);
   embedding       Unsupported("vector(768)")
   modelVersion    String
   createdAt       DateTime             @default(now())
@@ -384,12 +391,22 @@ model DocumentEmbedding {
   @@index([sourceType])
 }
 
+model CitationSource {
+  id        String   @id @default(uuid())
+  name      String   @unique // Semantic Scholar, OpenAlex, Crossref
+  url       String?
+  createdAt DateTime @default(now())
+
+  citationStats PaperCitationStat[]
+}
+
 model PaperCitationStat {
   id              String   @id @default(uuid())
   paperId         String
   paper           Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
   citationCount   Int
-  source          String
+  citationSourceId String
+  citationSource  CitationSource @relation(fields: [citationSourceId], references: [id])
   capturedAt      DateTime @default(now())
 
   @@index([paperId])
@@ -404,9 +421,26 @@ model EntityMetadata {
   updatedAt         DateTime        @updatedAt
 }
 
+model EntityResolutionSource {
+  id                   String             @id @default(uuid())
+  canonicalEntityId    String
+  canonicalEntity      CanonicalEntity    @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
+  resolutionRegistryId String
+  resolutionRegistry   ResolutionRegistry @relation(fields: [resolutionRegistryId], references: [id], onDelete: Cascade)
+  externalId           String
+  confidence           Float              @default(1.0)
+  createdAt            DateTime           @default(now())
+
+  @@unique([canonicalEntityId, resolutionRegistryId])
+  @@index([externalId])
+}
+
 model Venue {
   id        String   @id @default(uuid())
   name      String   @unique
+  type      String?  // e.g. "Conference", "Journal"
+  issn      String?
+  acronym   String?
   papers    Paper[]
   createdAt DateTime @default(now())
 }
@@ -414,19 +448,40 @@ model Venue {
 model Publisher {
   id        String   @id @default(uuid())
   name      String   @unique
+  website   String?
+  country   String?
   papers    Paper[]
   createdAt DateTime @default(now())
 }
 
 model PaperContent {
-  id          String   @id @default(uuid())
-  paperId     String   @unique
-  paper       Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  id          String       @id @default(uuid())
+  paperId     String       @unique
+  paper       Paper        @relation(fields: [paperId], references: [id], onDelete: Cascade)
   fullText    String?
   sections    Json?
   references  Json?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  chunkCount  Int          @default(0)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  chunks      PaperChunk[]
+}
+
+model PaperChunk {
+  id             String       @id @default(uuid())
+  paperId        String
+  paper          Paper        @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  paperContentId String
+  paperContent   PaperContent @relation(fields: [paperContentId], references: [id], onDelete: Cascade)
+  chunkIndex     Int
+  content        String
+  tokenCount     Int?
+  createdAt      DateTime     @default(now())
+
+  @@index([paperId])
+  @@index([paperContentId])
+  @@unique([paperContentId, chunkIndex])
 }
 
 model PaperFile {
@@ -441,11 +496,11 @@ model PaperFile {
 }
 
 model JobPhase {
-  id          String    @id @default(uuid())
+  id          String      @id @default(uuid())
   jobId       String
-  job         ScrapeJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  phase       String    // "RETRIEVAL", "EXTRACTION", "RESOLUTION", "GRAPH_WRITE", "SYNTHESIS"
-  status      String    @default("PENDING") // "PENDING", "RUNNING", "COMPLETED", "FAILED"
+  job         ScrapeJob   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  phase       PhaseName
+  status      PhaseStatus @default(PENDING)
   startedAt   DateTime?
   completedAt DateTime?
   error       String?
@@ -470,7 +525,8 @@ model ReportMethodSummary {
   id              String            @id @default(uuid())
   reportVersionId String
   reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  methodId        String            // CanonicalEntity ID
+  methodId        String
+  method          CanonicalEntity   @relation("ReportMethod", fields: [methodId], references: [id])
   usageCount      Int               @default(0)
   summary         String?
   createdAt       DateTime          @default(now())
