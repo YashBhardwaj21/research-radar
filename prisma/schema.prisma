@@ -139,6 +139,8 @@ model Paper {
   authors          PaperAuthor[]
   rawExtractions   ExtractedEntityRaw[]
   citationStats    PaperCitationStat[]
+  content          PaperContent?
+  file             PaperFile?
   
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
@@ -413,4 +415,24 @@ model Publisher {
   createdAt DateTime @default(now())
 }
 
+model PaperContent {
+  id          String   @id @default(uuid())
+  paperId     String   @unique
+  paper       Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  fullText    String?
+  sections    Json?
+  references  Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
 
+model PaperFile {
+  id          String   @id @default(uuid())
+  paperId     String   @unique
+  paper       Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  fileKey     String   // Local storage path or S3 key
+  checksum    String?
+  mimeType    String   @default("application/pdf")
+  sizeBytes   Int?
+  createdAt   DateTime @default(now())
+}
