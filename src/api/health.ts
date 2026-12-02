@@ -11,10 +11,24 @@ export async function healthRoutes(fastify: FastifyInstance) {
   });
 
   // Readiness check to verify if the service is ready to accept traffic
-  // In a real scenario, this might check DB connections or Redis connectivity
   fastify.get('/ready', async (_request, reply) => {
-    // Add logic here to check Redis/DB if needed
-    return reply.status(200).send({ status: 'ready' });
+    try {
+      await redisClient.ping();
+      return reply.status(200).send({ status: 'ready', redis: 'connected' });
+    } catch (err: any) {
+      return reply.status(503).send({ status: 'unready', error: err.message });
+    }
+  });
+
+  // Browser pool and system health check
+  fastify.get('/api/browser/health', async (_request, reply) => {
+    try {
+      const { getBrowserHealth } = require('../browser/health');
+      const health = await getBrowserHealth();
+      return reply.status(200).send(health);
+    } catch (err: any) {
+      return reply.status(500).send({ status: 'error', error: err.message });
+    }
   });
 
   // Comprehensive health check

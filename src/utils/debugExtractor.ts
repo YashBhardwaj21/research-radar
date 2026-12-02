@@ -6,7 +6,7 @@ import { logger } from '../core/logger';
 export async function debugSnapshot(
   page: Page,
   extractor: string,
-  stage: string,
+  contextTag: string,
   jobId?: string
 ) {
   const ts = Date.now();
@@ -14,8 +14,8 @@ export async function debugSnapshot(
 
   await fs.mkdir(dir, { recursive: true }).catch(() => {});
 
-  const screenshot = path.join(dir, `${stage}-${ts}.png`);
-  const html = path.join(dir, `${stage}-${ts}.html`);
+  const screenshot = path.join(dir, `${contextTag}-${ts}.png`);
+  const html = path.join(dir, `${contextTag}-${ts}.html`);
 
   try {
     await page.screenshot({ path: screenshot, fullPage: true });
@@ -23,7 +23,7 @@ export async function debugSnapshot(
 
     logger.info({
       extractor,
-      stage,
+      contextTag,
       url: page.url(),
       title: await page.title().catch(() => ''),
       screenshot,

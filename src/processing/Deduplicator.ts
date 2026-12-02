@@ -6,130 +6,275 @@ import { config } from '../core/config';
 import levenshtein from 'fast-levenshtein';
 import { PaperMetadata } from '../extractors/BaseExtractor';
 
-const pool = new Pool({ connectionString: config.postgresUrl });
+const pool = new Pool({ connectionString: config.databaseUrl });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
+export function normalizeIdentifier(type: string, rawValue: string): string {
+  const upperType = type.trim().toUpperCase();
+  const trimmed = rawValue.trim();
+
+  if (upperType === 'DOI') {
+    return trimmed
+      .toLowerCase()
+      .replace(/^https?:\/\/(dx\.)?doi\.org\//i, '')
+      .replace(/^doi:\s*/i, '');
+  }
+  if (upperType === 'ARXIV') {
+    return trimmed.toLowerCase().replace(/^arxiv:\s*/i, '');
+  }
+  if (upperType === 'PMID') {
+    return trimmed.replace(/^pmid:\s*/i, '').replace(/\D+/g, '');
+  }
+  if (upperType === 'OPENALEX') {
+    return trimmed.replace(/^https?:\/\/openalex\.org\//i, '').toUpperCase();
+  }
+  return trimmed;
+}
+
 export class Deduplicator {
-  /**
-   * Normalizes a title for robust comparison:
-   * - Lowercase
-   * - Remove all non-alphanumeric characters (punctuation, special chars)
-   */
   static normalizeTitle(title: string): string {
     return title.toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
+  static async findDuplicateCandidate(paper: {
+    title: string;
+    doi?: string | null;
+    year?: number | null;
+    externalIds?: Record<string, string | undefined>;
+  }): Promise<{ status: 'EXACT_MATCH' | 'UNCERTAIN_MATCH' | 'UNIQUE'; paperId?: string; similarity?: number }> {
+    if (paper.doi) {
+      const normDoi = normalizeIdentifier('DOI', paper.doi);
+      const match = await prisma.paper.findFirst({
+        where: {
+          OR: [
+            { doi: normDoi },
+            { identifiers: { some: { type: 'DOI', value: normDoi } } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (match) return { status: 'EXACT_MATCH', paperId: match.id, similarity: 1.0 };
+    }
+
+    if (paper.externalIds) {
+      for (const [type, val] of Object.entries(paper.externalIds)) {
+        if (!val) continue;
+        const normVal = normalizeIdentifier(type, val);
+        if (!normVal) continue;
+        const idMatch = await prisma.paperIdentifier.findFirst({
+          where: { type: type.toUpperCase(), value: normVal },
+          select: { paperId: true },
+        });
+        if (idMatch) return { status: 'EXACT_MATCH', paperId: idMatch.paperId, similarity: 1.0 };
+      }
+    }
+
+    const normTitle = this.normalizeTitle(paper.title);
+    if (normTitle && normTitle.length > 5) {
+      const titleMatch = await prisma.paper.findFirst({
+        where: { normalizedTitle: normTitle },
+        select: { id: true },
+      });
+      if (titleMatch) return { status: 'EXACT_MATCH', paperId: titleMatch.id, similarity: 1.0 };
+    }
+
+    if (normTitle && normTitle.length > 5 && paper.year) {
+      const candidates = await prisma.paper.findMany({
+        where: { year: paper.year },
+        select: { id: true, normalizedTitle: true },
+        take: 300,
+        orderBy: { createdAt: 'desc' },
+      });
+
+      for (const candidate of candidates) {
+        if (!candidate.normalizedTitle) continue;
+        const distance = levenshtein.get(normTitle, candidate.normalizedTitle);
+        const maxLen = Math.max(normTitle.length, candidate.normalizedTitle.length);
+        const similarity = 1 - distance / maxLen;
+
+        if (similarity >= 0.95) {
+          return { status: 'EXACT_MATCH', paperId: candidate.id, similarity };
+        } else if (similarity >= 0.85) {
+          return { status: 'UNCERTAIN_MATCH', paperId: candidate.id, similarity };
+        }
+      }
+    }
+
+    return { status: 'UNIQUE' };
+  }
+
   /**
-   * Processes a paper extracted from a source, checks for duplicates,
-   * and inserts it into the database if new.
-   * Returns the database ID of the paper (existing or new) and a boolean indicating if it was new.
+   * Resolves a Prisma P2002 unique-constraint conflict using the actual conflicting
+   * field(s) in meta.target (doi, url, or PaperIdentifier) rather than assuming URL.
    */
-  static async processAndInsert(metadata: PaperMetadata, sourceName: string): Promise<{ paperId: string; isNew: boolean }> {
-    // Check for exact DOI match
-    if (metadata.doi) {
-      const existingByDoi = await prisma.paper.findUnique({ where: { doi: metadata.doi } });
+  static async resolveP2002Conflict(
+    err: any,
+    metadata: { doi?: string | null; url?: string | null; externalIds?: Record<string, string | undefined> },
+    db: any = prisma
+  ): Promise<string | null> {
+    if (err?.code !== 'P2002') return null;
+
+    const target: string[] = Array.isArray(err.meta?.target)
+      ? err.meta.target
+      : err.meta?.target
+      ? [String(err.meta.target)]
+      : [];
+
+    if ((target.includes('doi') || target.length === 0) && metadata.doi) {
+      const normDoi = normalizeIdentifier('DOI', metadata.doi);
+      const existing = await db.paper.findUnique({ where: { doi: normDoi }, select: { id: true } });
+      if (existing) return existing.id;
+    }
+
+    if ((target.includes('url') || target.length === 0) && metadata.url) {
+      const existing = await db.paper.findUnique({ where: { url: metadata.url }, select: { id: true } });
+      if (existing) return existing.id;
+    }
+
+    if (metadata.externalIds) {
+      for (const [type, val] of Object.entries(metadata.externalIds)) {
+        if (!val) continue;
+        const normVal = normalizeIdentifier(type, val);
+        const existingId = await db.paperIdentifier.findUnique({
+          where: { type_value: { type: type.toUpperCase(), value: normVal } },
+          select: { paperId: true },
+        });
+        if (existingId) return existingId.paperId;
+      }
+    }
+
+    return null;
+  }
+
+  static async processAndInsert(
+    metadata: PaperMetadata & { externalIds?: Record<string, string | undefined> },
+    sourceName: string,
+    db: any = prisma
+  ): Promise<{ paperId: string; isNew: boolean }> {
+    const normDoi = metadata.doi ? normalizeIdentifier('DOI', metadata.doi) : null;
+
+    if (normDoi) {
+      const existingByDoi = await db.paper.findUnique({ where: { doi: normDoi }, select: { id: true } });
       if (existingByDoi) {
-        logger.debug({ doi: metadata.doi }, 'Deduplicator: Duplicate found via DOI');
         return { paperId: existingByDoi.id, isNew: false };
       }
     }
 
-    // Check for exact URL match
+    if (metadata.externalIds) {
+      for (const [type, val] of Object.entries(metadata.externalIds)) {
+        if (!val) continue;
+        const normVal = normalizeIdentifier(type, val);
+        const idMatch = await db.paperIdentifier.findUnique({
+          where: { type_value: { type: type.toUpperCase(), value: normVal } },
+          select: { paperId: true },
+        });
+        if (idMatch) {
+          return { paperId: idMatch.paperId, isNew: false };
+        }
+      }
+    }
+
     if (metadata.url) {
-      const existingByUrl = await prisma.paper.findUnique({ where: { url: metadata.url } });
+      const existingByUrl = await db.paper.findUnique({ where: { url: metadata.url }, select: { id: true } });
       if (existingByUrl) {
-        logger.debug({ url: metadata.url }, 'Deduplicator: Duplicate found via URL');
         return { paperId: existingByUrl.id, isNew: false };
       }
     }
 
-    // Check for exact normalized title match
     const normalizedTitle = this.normalizeTitle(metadata.title);
     if (normalizedTitle && normalizedTitle.length > 5) {
-      const existingByTitle = await prisma.paper.findFirst({ where: { normalizedTitle } });
+      const existingByTitle = await db.paper.findFirst({ where: { normalizedTitle }, select: { id: true } });
       if (existingByTitle) {
-        logger.debug({ title: metadata.title }, 'Deduplicator: Duplicate found via Normalized Title');
         return { paperId: existingByTitle.id, isNew: false };
       }
     }
 
-    // Check source and prepare for insertion
     const actualSource = metadata.source || sourceName;
-    let dbSource = await prisma.source.findUnique({ where: { name: actualSource } });
-    if (!dbSource) {
-      dbSource = await prisma.source.create({ data: { name: actualSource } });
-      logger.info({ source: actualSource }, 'connectOrCreate source (created)');
-    } else {
-      logger.info({ source: actualSource }, 'connectOrCreate source (found)');
-    }
+    const dbSource = await db.source.upsert({
+      where: { name: actualSource },
+      update: {},
+      create: { name: actualSource },
+    });
 
-    // Perform fuzzy check against recent candidates for the same source and year
     if (normalizedTitle && normalizedTitle.length > 5 && dbSource) {
-      const candidates = await prisma.paper.findMany({
+      const candidates = await db.paper.findMany({
         where: { year: metadata.year, sourceId: dbSource.id },
         select: { id: true, normalizedTitle: true },
-        take: 500, // limit to recent for performance
-        orderBy: { createdAt: 'desc' }
+        take: 500,
+        orderBy: { createdAt: 'desc' },
       });
 
       for (const candidate of candidates) {
         if (!candidate.normalizedTitle) continue;
         const distance = levenshtein.get(normalizedTitle, candidate.normalizedTitle);
         const maxLen = Math.max(normalizedTitle.length, candidate.normalizedTitle.length);
-        const similarity = 1 - (distance / maxLen);
+        const similarity = 1 - distance / maxLen;
 
         if (similarity >= config.titleSimThreshold) {
-          logger.debug({ title: metadata.title, similarity }, 'Deduplicator: Duplicate found via Fuzzy Title');
           return { paperId: candidate.id, isNew: false };
         }
       }
     }
 
-    // Insert Authors safely. We can use connectOrCreate for the Many-to-Many relationship.
-    const authorConnectOrCreate = metadata.authors
+    const authorConnectOrCreate = (metadata.authors || [])
       .filter((a: string) => a && a.trim().length > 0)
       .map((authorName: string) => ({
         author: {
           connectOrCreate: {
             where: { name: authorName.trim() },
             create: { name: authorName.trim() },
-          }
-        }
+          },
+        },
       }));
 
-    logger.info({ title: metadata.title, source: actualSource, url: metadata.url }, 'Deduplicator: Paper before insert');
+    const identifierCreates: Array<{ type: string; value: string; source: string }> = [];
+    if (normDoi) {
+      identifierCreates.push({ type: 'DOI', value: normDoi, source: actualSource });
+    }
+    if (metadata.externalIds) {
+      for (const [type, val] of Object.entries(metadata.externalIds)) {
+        if (!val) continue;
+        const normVal = normalizeIdentifier(type, val);
+        if (normVal && !(type.toUpperCase() === 'DOI' && normVal === normDoi)) {
+          identifierCreates.push({ type: type.toUpperCase(), value: normVal, source: actualSource });
+        }
+      }
+    }
 
     try {
-      const newPaper = await prisma.paper.create({
+      const newPaper = await db.paper.create({
         data: {
           title: metadata.title,
           normalizedTitle,
           abstract: metadata.abstract,
-          doi: metadata.doi,
+          doi: normDoi,
           url: metadata.url,
           year: metadata.year,
           sourceId: dbSource.id,
           scrapedAt: new Date(),
           extractorVersion: metadata.extractorVersion || 'unknown',
           originatingQuery: metadata.originatingQuery || 'unknown',
-          embeddingModel: config.embeddingModel,
           authors: {
-            create: authorConnectOrCreate
-          }
-        }
+            create: authorConnectOrCreate,
+          },
+          ...(identifierCreates.length > 0
+            ? { identifiers: { create: identifierCreates } }
+            : {}),
+        },
       });
-      logger.debug({ paperId: newPaper.id }, 'Deduplicator: Inserted new paper');
       return { paperId: newPaper.id, isNew: true };
     } catch (err: any) {
-      // Handle edge cases where concurrent inserts try to create the same URL/DOI exactly at the same time
-      logger.warn({ err: err.message, url: metadata.url }, 'Deduplicator: Conflict during insertion, likely a race condition.');
-      // Attempt to fetch it again
-      const raceExisting = await prisma.paper.findUnique({ where: { url: metadata.url } });
-      if (raceExisting) {
-        return { paperId: raceExisting.id, isNew: false };
+      const existingPaperId = await this.resolveP2002Conflict(
+        err,
+        { doi: normDoi, url: metadata.url, externalIds: metadata.externalIds },
+        db
+      );
+      if (existingPaperId) {
+        logger.warn({ existingPaperId, url: metadata.url }, 'Deduplicator: Resolved concurrent P2002 race');
+        return { paperId: existingPaperId, isNew: false };
       }
-      throw err; // Rethrow if it wasn't a unique constraint violation we can recover from
+      throw err;
     }
   }
 }

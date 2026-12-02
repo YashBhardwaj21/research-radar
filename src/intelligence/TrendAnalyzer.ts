@@ -4,7 +4,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { config } from '../core/config';
 import { logger } from '../core/logger';
 
-const pool = new Pool({ connectionString: config.postgresUrl });
+const pool = new Pool({ connectionString: config.databaseUrl });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 

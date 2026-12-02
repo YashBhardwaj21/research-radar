@@ -1,0 +1,41 @@
+.topbar {
+  height: 52px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--canvas-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 32px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.breadcrumbs {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.crumbCurrent {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.subtleTag {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+}

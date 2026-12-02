@@ -1,8 +1,17 @@
 import { Worker, Job } from 'bullmq';
 import crypto from 'crypto';
 import Redis from 'ioredis';
-import { ScrapeJobPayload, NON_RETRYABLE_CODES } from './types';
-import { scrapeQueue, embeddingQueue } from './QueueManager';
+import {
+  ApplicationJobError,
+  FailedPaperRecord,
+  FailedSourceRecord,
+  IngestionSummary,
+  NON_RETRYABLE_CODES,
+  ScrapeJobPayload,
+} from './types';
+import { scrapeQueue, embeddingQueue, QueueManager } from './QueueManager';
+import { EMBEDDING_QUEUE_NAME } from './QueueInfrastructure';
+import { embeddingProfile } from '../core/embeddingProfile';
 import { ExtractorFactory } from '../orchestrator/ExtractorFactory';
 import { Deduplicator } from '../processing/Deduplicator';
 import { BrowserManager } from '../browser/BrowserManager';
@@ -29,28 +38,77 @@ const connection = {
 };
 const redisClient = new Redis(connection);
 
-async function ingestResults(results: any[], source: string, job_id: string, workerHealth: WorkerHealth) {
+export async function ingestResults(
+  results: any[],
+  source: string,
+  job_id: string,
+  workerHealth?: WorkerHealth,
+  failedSources: FailedSourceRecord[] = []
+): Promise<IngestionSummary> {
   let insertedCount = 0;
+  let duplicateCount = 0;
+  let skippedCount = 0;
+  const failedPapers: FailedPaperRecord[] = [];
+
   for (const paper of results) {
+    if (!paper || !paper.title) {
+      skippedCount++;
+      continue;
+    }
+
     try {
       const { paperId, isNew } = await Deduplicator.processAndInsert(paper, source);
-      
+
       if (isNew) {
         insertedCount++;
-        // Enqueue for embedding generation
-        await embeddingQueue.add('generate-embedding', {
+        const textToEmbed = `${paper.title}. ${paper.abstract || ''}`;
+        const contentHash = QueueManager.computeContentHash(textToEmbed);
+        const embJobId = QueueManager.buildEmbeddingJobId(
           paperId,
-          textToEmbed: `${paper.title}. ${paper.abstract || ''}`
-        });
+          embeddingProfile.id,
+          contentHash
+        );
+        await embeddingQueue.add(
+          EMBEDDING_QUEUE_NAME,
+          { paperId, profileId: embeddingProfile.id, contentHash, textToEmbed },
+          { jobId: embJobId }
+        );
+      } else {
+        duplicateCount++;
       }
     } catch (err: any) {
-      logger.error({ job_id, url: paper.url, err: err.message }, 'Worker: Failed to process/insert paper');
+      const retryable = !NON_RETRYABLE_CODES.some((c) => err?.message?.includes(c));
+      const reasonCode = err?.code || (err instanceof ApplicationJobError ? err.code : 'DB_INSERT_ERROR');
+      failedPapers.push({
+        sourceId: paper.doi || paper.url || paper.title,
+        reasonCode,
+        retryable,
+        message: err?.message,
+      });
+      logger.error({ job_id, url: paper.url, reasonCode, err: err.message }, 'Worker: Failed to process/insert paper');
     }
   }
 
-  workerHealth.incrementJobsProcessed();
-  logger.info({ job_id, inserted: insertedCount, total: results.length }, 'Worker: Job fully processed and ingested');
-  return insertedCount;
+  workerHealth?.incrementJobsProcessed();
+
+  const hasFailures = failedPapers.length > 0 || failedSources.length > 0;
+  const hasSuccesses = insertedCount > 0 || duplicateCount > 0;
+  const status: IngestionSummary['status'] =
+    !hasFailures ? 'SUCCEEDED' : hasSuccesses ? 'PARTIAL' : 'FAILED';
+
+  const summary: IngestionSummary = {
+    status,
+    candidateCount: results.length,
+    insertedCount,
+    updatedCount: 0,
+    duplicateCount,
+    skippedCount,
+    failedPapers,
+    failedSources,
+  };
+
+  logger.info({ job_id, ...summary }, 'Worker: Ingestion summary');
+  return summary;
 }
 
 async function startWorker() {
@@ -113,7 +171,12 @@ async function startWorker() {
                if (locked) {
                  await redisClient.expire(refreshLockKey, 300);
                  logger.info({ source: extName }, 'REFRESH QUEUED');
-                 await scrapeQueue.add(QUEUE_NAME, { job_id: crypto.randomUUID(), source: extName as any, query, maxResults, refresh: true }, { priority: 20 });
+                 const refreshJobId = QueueManager.generateJobId(extName, query, true);
+                 await scrapeQueue.add(
+                   QUEUE_NAME,
+                   { job_id: refreshJobId, source: extName as any, query, maxResults, refresh: true },
+                   { jobId: refreshJobId, priority: 20 }
+                 );
                }
                logger.info({ source: extName }, 'RETURN CACHE');
                cacheHits.push(...cachedData.results);
@@ -254,6 +317,13 @@ async function startWorker() {
           }
 
           const rejected = settledResults.filter(r => r.status === 'rejected') as PromiseRejectedResult[];
+          const failedSources: FailedSourceRecord[] = rejected.map((r, idx) => ({
+            source: extractorsToRun[idx]?.extName || source,
+            reasonCode: r.reason?.code || 'EXTRACTOR_ERROR',
+            retryable: !NON_RETRYABLE_CODES.some((c) => r.reason?.message?.includes(c)),
+            message: r.reason?.message,
+          }));
+
           if (rejected.length > 0) {
             logger.error({ errors: rejected.map(r => r.reason?.message) }, 'Worker: Some extractors failed');
           }
@@ -262,7 +332,11 @@ async function startWorker() {
           scrapedResults = [...cacheHits, ...rawScraped];
 
           if (scrapedResults.length === 0) {
-            throw new Error('No extractors returned papers');
+            throw new ApplicationJobError('No extractors returned papers', {
+              code: 'ERR_EMPTY_EXTRACTION',
+              retryable: true,
+              category: 'PROVIDER',
+            });
           }
 
           logger.info({ urls: scrapedResults.map(x=>x.url) }, 'PRE_DEDUP');
@@ -276,21 +350,17 @@ async function startWorker() {
           }
           const finalResults = Array.from(uniqueMap.values());
           
-          const inserted = await ingestResults(finalResults, source, job_id, workerHealth);
+          const summary = await ingestResults(finalResults, source, job_id, workerHealth, failedSources);
 
-          if (source === 'all') {
-            logger.info({
-              job: job_id,
-              pubmed: finalResults.filter((p: any) => p.source === 'pubmed').length,
-              arxiv: finalResults.filter((p: any) => p.source === 'arxiv').length,
-              flattened: scrapedResults.length,
-              duplicatesRemoved: scrapedResults.length - finalResults.length,
-              deduplicated: finalResults.length,
-              inserted: inserted
-            }, 'Pipeline summary');
+          if (summary.status === 'FAILED') {
+            throw new ApplicationJobError('All candidate papers failed ingestion', {
+              code: 'ERR_INGESTION_FAILED',
+              retryable: true,
+              category: 'DATABASE',
+            });
           }
-          
-          return finalResults;
+
+          return summary;
 
         } catch (err: any) {
           sourceHealth.recordFailure(source, err.message);

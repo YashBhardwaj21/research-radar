@@ -29,7 +29,7 @@ export class LLMAnalyzer {
 
   constructor(
     baseUrl = config.ollamaBaseUrl,
-    model = 'llama3.1:8b',
+    model = config.llmModel || 'qwen3.5:4b',
     timeoutMs = 60_000,
   ) {
     this.baseUrl = baseUrl;

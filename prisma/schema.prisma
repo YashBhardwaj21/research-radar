@@ -5,7 +5,6 @@ generator client {
 
 datasource db {
   provider   = "postgresql"
-  url        = env("POSTGRES_URL")
   extensions = [vector]
 }
 
@@ -50,38 +49,6 @@ enum EmbeddingSourceType {
   REPORT
 }
 
-enum EntityType {
-  AUTHOR
-  DATASET
-  METHOD
-  INSTITUTION
-  TOPIC
-  RESEARCH_AREA
-  VENUE
-  PUBLISHER
-  KEYWORD
-}
-
-model ResolutionRegistry {
-  id        String   @id @default(uuid())
-  name      String   @unique // ORCID, ROR, Wikidata, OpenML, Zenodo, HuggingFace
-  url       String?
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-
-  entityResolutions EntityResolutionSource[]
-}
-
-enum ReportSectionType {
-  METHODOLOGY
-  KEY_FINDINGS
-  DATASET_TABLES
-  REFERENCES
-  LIMITATIONS
-  FUTURE_WORK
-  OTHER
-}
-
 model Source {
   id            String              @id @default(uuid())
   name          String              @unique // pubmed, arxiv, semanticscholar
@@ -123,13 +90,15 @@ model Paper {
   publisher       Publisher?      @relation(fields: [publisherId], references: [id])
 
   embeddingStatus  EmbeddingStatus @default(PENDING)
+  embedding        Unsupported("vector(1024)")?
 
   // Provenance & Diagnostics
   scrapedAt        DateTime?
   extractorVersion String?
   originatingQuery String?
-  embeddingModel   String?
-  pipelineVersion  String?
+  embeddingModel     String?
+  embeddingProfileId String?
+  pipelineVersion    String?
   metadata         Json?
 
   authorSearch     String?
@@ -137,14 +106,16 @@ model Paper {
   methodSearch     String?
 
   authors          PaperAuthor[]
-  rawExtractions   ExtractedEntityRaw[]
   citationStats    PaperCitationStat[]
   content          PaperContent?
-  file             PaperFile?
   chunks           PaperChunk[]
-  graphSync        PaperGraphSync?
   savedByUsers     UserLibrary[]
-  influentialInReports ReportInfluentialPaper[]
+  
+  // Canonical Work-Version-Asset Hierarchy
+  identifiers      PaperIdentifier[]
+  versions         PaperVersion[]
+  citationsTo      PaperCitation[] @relation("CitedPaper")
+  citationsFrom    PaperCitation[] @relation("CitingPaper")
   
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
@@ -220,72 +191,14 @@ model ReportVersion {
   report                Report    @relation(fields: [reportId], references: [id], onDelete: Cascade)
   versionNumber         Int
   status                String    @default("QUEUED") // QUEUED, GENERATING, COMPLETED, FAILED
-  
   executiveSummary      String?
   metadata              Json?
-  
   generationStartedAt   DateTime?
   generationCompletedAt DateTime?
   errorMessage          String?
   createdAt             DateTime  @default(now())
 
-  sections              ReportSection[]
-  datasetSummaries      ReportDatasetSummary[]
-  influentialPapers     ReportInfluentialPaper[]
-  methodSummaries       ReportMethodSummary[]
-
   @@unique([reportId, versionNumber])
-}
-
-model ReportSection {
-  id              String            @id @default(uuid())
-  reportVersionId String
-  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  type            ReportSectionType
-  title           String?
-  content         Json              // Structured content for rich UI rendering
-  orderIndex      Int               @default(0)
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
-
-  @@index([reportVersionId])
-}
-
-model ReportDatasetSummary {
-  id              String            @id @default(uuid())
-  reportVersionId String
-  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  datasetId       String
-  dataset         CanonicalEntity   @relation("ReportDataset", fields: [datasetId], references: [id])
-  usageCount      Int               @default(0)
-  summary         String?
-  createdAt       DateTime          @default(now())
-
-  @@index([reportVersionId])
-}
-
-model ReportInfluentialPaper {
-  id              String            @id @default(uuid())
-  reportVersionId String
-  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  paperId         String
-  paper           Paper             @relation(fields: [paperId], references: [id])
-  citationCount   Int               @default(0)
-  relevanceScore  Float             @default(0.0)
-  summary         String?
-  createdAt       DateTime          @default(now())
-
-  @@index([reportVersionId])
-}
-
-model ResearchTopicCache {
-  id          String   @id @default(uuid())
-  topic       String   @unique
-  lastScraped DateTime @default(now())
-  paperCount  Int      @default(0)
-  status      String   @default("FRESH") // e.g. FRESH, STALE, SCRAPING
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
 }
 
 model SourceHealthMetric {
@@ -322,73 +235,23 @@ model AuditLog {
   @@index([action])
 }
 
-model CanonicalEntity {
-  id                   String              @id @default(uuid())
-  type                 EntityType
-  canonicalName        String
-  confidence           Float               @default(1.0)
-  version              String              @default("1.0")
-  createdAt            DateTime            @default(now())
-  updatedAt            DateTime            @updatedAt
-
-  aliases              EntityAlias[]
-  metadata             EntityMetadata?
-  resolutionSources    EntityResolutionSource[]
-  datasetSummaries     ReportDatasetSummary[]   @relation("ReportDataset")
-  methodSummaries      ReportMethodSummary[]    @relation("ReportMethod")
-
-  @@unique([type, canonicalName])
-  @@index([type])
-}
-
-model EntityAlias {
-  id                String          @id @default(uuid())
-  canonicalEntityId String
-  canonicalEntity   CanonicalEntity @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
-  alias             String
-  source            String          // The raw source it was found in (e.g. arXiv paper id)
-  confidence        Float           @default(1.0)
-  createdAt         DateTime        @default(now())
-
-  @@index([canonicalEntityId])
-  @@index([alias])
-}
-
-model ExtractionRun {
-  id              String   @id @default(uuid())
-  modelVersion    String
-  promptVersion   String
-  graphVersion    String
-  affectedPapers  Int      @default(0)
-  createdAt       DateTime @default(now())
-}
-
-model ExtractedEntityRaw {
-  id            String   @id @default(uuid())
-  paperId       String
-  paper         Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
-  rawOutput     Json
-  modelName     String
-  promptVersion String
-  createdAt     DateTime @default(now())
-
-  @@index([paperId])
-}
-
 model DocumentEmbedding {
-  id              String               @id @default(uuid())
-  sourceType      EmbeddingSourceType
-  sourceId        String               // Paper ID, Chunk ID, or Report ID
-  chunkIndex      Int?
-  content         String
-  // HNSW Index required for production:
-  // CREATE INDEX embedding_hnsw_idx ON "DocumentEmbedding" USING hnsw (embedding vector_cosine_ops);
-  embedding       Unsupported("vector(768)")
-  modelVersion    String
-  createdAt       DateTime             @default(now())
+  id                 String               @id @default(uuid())
+  sourceType         EmbeddingSourceType
+  sourceId           String               // Paper ID, Chunk ID, or Report ID
+  paperChunkId       String?
+  paperChunk         PaperChunk?          @relation(fields: [paperChunkId], references: [id], onDelete: Cascade)
+  chunkIndex         Int?
+  content            String
+  contentHash        String?
+  embedding          Unsupported("vector(1024)")
+  modelVersion       String
+  embeddingProfileId String?
+  createdAt          DateTime             @default(now())
 
   @@index([sourceId])
   @@index([sourceType])
+  @@index([paperChunkId])
 }
 
 model CitationSource {
@@ -410,29 +273,6 @@ model PaperCitationStat {
   capturedAt      DateTime @default(now())
 
   @@index([paperId])
-}
-
-model EntityMetadata {
-  id                String          @id @default(uuid())
-  canonicalEntityId String          @unique
-  canonicalEntity   CanonicalEntity @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
-  metadata          Json
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
-}
-
-model EntityResolutionSource {
-  id                   String             @id @default(uuid())
-  canonicalEntityId    String
-  canonicalEntity      CanonicalEntity    @relation(fields: [canonicalEntityId], references: [id], onDelete: Cascade)
-  resolutionRegistryId String
-  resolutionRegistry   ResolutionRegistry @relation(fields: [resolutionRegistryId], references: [id], onDelete: Cascade)
-  externalId           String
-  confidence           Float              @default(1.0)
-  createdAt            DateTime           @default(now())
-
-  @@unique([canonicalEntityId, resolutionRegistryId])
-  @@index([externalId])
 }
 
 model Venue {
@@ -477,22 +317,13 @@ model PaperChunk {
   chunkIndex     Int
   content        String
   tokenCount     Int?
+  metadata       Json?        // assetId, extractionRunId, elementIds, sectionPath, pageStart, pageEnd, chunkerVersion, contentHash
+  embeddings     DocumentEmbedding[]
   createdAt      DateTime     @default(now())
 
   @@index([paperId])
   @@index([paperContentId])
   @@unique([paperContentId, chunkIndex])
-}
-
-model PaperFile {
-  id          String   @id @default(uuid())
-  paperId     String   @unique
-  paper       Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
-  fileKey     String   // Local storage path or S3 key
-  checksum    String?
-  mimeType    String   @default("application/pdf")
-  sizeBytes   Int?
-  createdAt   DateTime @default(now())
 }
 
 model JobPhase {
@@ -507,31 +338,6 @@ model JobPhase {
 
   @@index([jobId])
   @@unique([jobId, phase])
-}
-
-model PaperGraphSync {
-  id        String    @id @default(uuid())
-  paperId   String    @unique
-  paper     Paper     @relation(fields: [paperId], references: [id], onDelete: Cascade)
-  syncedAt  DateTime?
-  status    String    @default("PENDING") // PENDING, SYNCED, FAILED
-  error     String?
-  version   String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-}
-
-model ReportMethodSummary {
-  id              String            @id @default(uuid())
-  reportVersionId String
-  reportVersion   ReportVersion     @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
-  methodId        String
-  method          CanonicalEntity   @relation("ReportMethod", fields: [methodId], references: [id])
-  usageCount      Int               @default(0)
-  summary         String?
-  createdAt       DateTime          @default(now())
-
-  @@index([reportVersionId])
 }
 
 model ReportShare {
@@ -553,3 +359,295 @@ model UserLibrary {
 
   @@unique([userId, paperId])
 }
+
+// ============================================================================
+// CANONICAL PAPER, VERSION, ASSET, AND ELEMENT MODELS
+// ============================================================================
+
+model PaperIdentifier {
+  id        String   @id @default(uuid())
+  paperId   String
+  paper     Paper    @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  type      String   // "DOI", "ARXIV", "PMID", "PMCID", "OPENALEX"
+  value     String
+
+  createdAt DateTime @default(now())
+
+  @@unique([type, value])
+  @@index([paperId])
+}
+
+model PaperVersion {
+  id            String              @id @default(uuid())
+  paperId       String
+  paper         Paper               @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  versionNumber Int                 @default(1)
+  versionLabel  String              @default("preprint") // "preprint", "accepted_manuscript", "published"
+  publishedAt   DateTime?
+  
+  locations     PaperLocation[]
+  assets        PaperAsset[]
+  accessRecords PaperAccessRecord[]
+  elements      PaperElement[]
+  
+  createdAt     DateTime            @default(now())
+  
+  @@unique([paperId, versionNumber])
+  @@index([paperId])
+}
+
+model PaperLocation {
+  id             String       @id @default(uuid())
+  paperVersionId String
+  paperVersion   PaperVersion @relation(fields: [paperVersionId], references: [id], onDelete: Cascade)
+  provider       String       // "openalex", "arxiv", "pmc", "publisher"
+  landingPageUrl String
+  pdfUrl         String?
+  xmlUrl         String?
+  isBestOpen     Boolean      @default(false)
+
+  @@index([paperVersionId])
+}
+
+enum RetrievalStatus {
+  NOT_CHECKED
+  IN_PROGRESS
+  AVAILABLE
+  NO_CANDIDATE_FOUND
+  ACCESS_RESTRICTED
+  RETRIEVAL_FAILED
+}
+
+enum ContentAvailability {
+  METADATA_ONLY
+  ABSTRACT_ONLY
+  FULL_TEXT
+}
+
+enum RightsStatus {
+  VERIFIED_PERMITTED
+  LICENSE_UNVERIFIED
+  RESTRICTED
+  USER_SUPPLIED_PRIVATE
+}
+
+model PaperAccessRecord {
+  id             String              @id @default(uuid())
+  paperVersionId String
+  paperVersion   PaperVersion        @relation(fields: [paperVersionId], references: [id], onDelete: Cascade)
+  provider       String
+  retrieval      RetrievalStatus     @default(NOT_CHECKED)
+  content        ContentAvailability @default(METADATA_ONLY)
+  rights         RightsStatus        @default(LICENSE_UNVERIFIED)
+  licenseUrl     String?
+  evidence       Json?
+  checkedAt      DateTime            @default(now())
+
+  @@index([paperVersionId])
+}
+
+model PaperAsset {
+  id             String                  @id @default(uuid())
+  paperVersionId String
+  paperVersion   PaperVersion            @relation(fields: [paperVersionId], references: [id], onDelete: Cascade)
+  sourceProvider String
+  sourceUrl      String
+  storageKey     String                  // s3://papers/{paper_id}/{version}/{sha256}.ext
+  mimeType       String
+  fileSize       Int
+  sha256         String                  @unique
+  licenseId      String?
+  licenseUrl     String?
+  accessMethod   String                  @default("API_DOWNLOAD") // "API_DOWNLOAD", "USER_UPLOAD"
+  retrievedAt    DateTime                @default(now())
+  extractionRuns DocumentExtractionRun[]
+
+  @@index([paperVersionId])
+}
+
+enum DocumentExtractionStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+  UNSUPPORTED
+}
+
+model DocumentExtractionRun {
+  id               String                   @id @default(uuid())
+  assetId          String
+  asset            PaperAsset               @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  parserName       String
+  parserVersion    String
+  configHash       String
+  status           DocumentExtractionStatus @default(QUEUED)
+  error            String?
+  warnings         Json?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  @@unique([assetId, parserName, parserVersion, configHash])
+  @@index([assetId])
+  @@index([status])
+}
+
+enum ElementType {
+  FIGURE
+  TABLE
+  EQUATION
+}
+
+model PaperElement {
+  id             String            @id @default(uuid())
+  paperVersionId String
+  paperVersion   PaperVersion      @relation(fields: [paperVersionId], references: [id], onDelete: Cascade)
+  type           ElementType
+  caption        String?
+  label          String?           // e.g. "Figure 3", "Table 1"
+  pageNumber     Int?
+  xmlId          String?
+  sourceLocator  String?
+  rawCoordinates Json              // Parser box [x0, y0, x1, y1]
+  normalizedBox  Json              // [top, left, width, height] (0.0 to 1.0)
+  storageKey     String?           // Crop image path in S3
+  tableDataJson  Json?             // Structured grid for tables
+  analyses       ElementAnalysis[]
+
+  createdAt      DateTime          @default(now())
+
+  @@index([paperVersionId, type])
+}
+
+model ElementAnalysis {
+  id             String       @id @default(uuid())
+  elementId      String
+  element        PaperElement @relation(fields: [elementId], references: [id], onDelete: Cascade)
+  question       String
+  interpretation String
+  modelName      String
+  promptVersion  String
+  imageHash      String
+  createdAt      DateTime     @default(now())
+
+  @@index([elementId])
+}
+
+model PaperCitation {
+  id             String       @id @default(uuid())
+  citingPaperId  String
+  citingPaper    Paper        @relation("CitingPaper", fields: [citingPaperId], references: [id], onDelete: Cascade)
+  citedPaperId   String
+  citedPaper     Paper        @relation("CitedPaper", fields: [citedPaperId], references: [id], onDelete: Cascade)
+  sourceProvider String       // "openalex", "crossref", "grobid"
+  rawText        String?
+  capturedAt     DateTime     @default(now())
+
+  @@unique([citingPaperId, citedPaperId])
+  @@index([citingPaperId])
+  @@index([citedPaperId])
+}
+
+model UserPreference {
+  id                      String   @id @default(uuid())
+  userId                  String   @unique
+  workspaceId             String?
+  cloudProcessingAllowed  Boolean  @default(false)
+  defaultInferenceMode    String   @default("PRIVATE_LOCAL")
+  theme                   String   @default("system")
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
+model WorkspacePreference {
+  id                  String   @id @default(uuid())
+  workspaceId         String   @unique
+  enforceStrictLocal  Boolean  @default(true)
+  retentionDays       Int      @default(90)
+  allowedProviders    Json?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model ResearchRun {
+  id                     String            @id @default(uuid())
+  userId                 String
+  workspaceId            String?
+  objective              String
+  status                 String
+  dataClassification     String            @default("PUBLIC_SOURCE")
+  cloudProcessingAllowed Boolean           @default(false)
+  tokensConsumed         Int               @default(0)
+  costUSD                Float             @default(0.0)
+  checkpointId           String?
+  reportId               String?
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  decisionLogs           DecisionLog[]
+  claims                 Claim[]
+  feedbacks              ResearchFeedback[]
+
+  @@index([userId])
+  @@index([workspaceId])
+}
+
+model DecisionLog {
+  id            String      @id @default(uuid())
+  runId         String
+  run           ResearchRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  userId        String
+  action        String
+  rationale     String
+  inputSummary  String?
+  outputSummary String?
+  metadata      Json?
+  timestamp     DateTime    @default(now())
+
+  @@index([runId])
+  @@index([userId])
+}
+
+model Claim {
+  id                   String             @id @default(uuid())
+  runId                String
+  run                  ResearchRun        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  paperId              String
+  paperVersionId       String?
+  chunkId              String?
+  elementId            String?
+  statement            String
+  claimType            String             // AUTHOR_REPORTED, CROSS_PAPER_SYNTHESIS, SYSTEM_INFERENCE, CANDIDATE_RESEARCH_GAP
+  provenanceType       String?            // TABLE_EXTRACTED, TEXT_REPORTED, VLM_APPROXIMATE
+  verificationStatus   String             @default("PENDING") // SUPPORTED, OVERSTATED, CONFLICTING, UNSUPPORTED, REJECTED_INVALID_EVIDENCE
+  confidence           Float              @default(1.0)
+  authoritativeExcerpt String?
+  verificationNotes    String?
+  createdAt            DateTime           @default(now())
+
+  feedbacks            ResearchFeedback[]
+
+  @@index([runId])
+  @@index([paperId])
+}
+
+model ResearchFeedback {
+  id            String       @id @default(uuid())
+  userId        String
+  runId         String?
+  run           ResearchRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+  claimId       String?
+  claim         Claim?       @relation(fields: [claimId], references: [id], onDelete: SetNull)
+  feedbackLevel String       // REPORT, CLAIM
+  rating        String?      // HELPFUL, PARTIALLY_HELPFUL, NOT_USEFUL
+  feedbackType  String?      // INCORRECT_STATEMENT, UNSUPPORTED_CITATION, MISSING_PAPER, WRONG_VERSION, INCORRECT_FIGURE_TABLE_INTERPRETATION, OTHER
+  notes         String?
+  createdAt     DateTime     @default(now())
+
+  @@index([userId])
+  @@index([runId])
+  @@index([claimId])
+}
+

@@ -3,7 +3,8 @@ import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { EmbeddingJobPayload } from './types';
-import { embeddingProvider } from '../processing/embeddings';
+import { QueueManager } from './QueueManager';
+import { generateValidatedEmbedding } from '../processing/embeddings';
 import { logContext, logger } from '../core/logger';
 import { config } from '../core/config';
 import {
@@ -18,7 +19,7 @@ const connection = {
   port: config.redisPort,
 };
 
-const pool = new Pool({ connectionString: config.postgresUrl });
+const pool = new Pool({ connectionString: config.databaseUrl });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
@@ -34,20 +35,47 @@ async function startEmbeddingWorker() {
         const endTimer = embeddingDurationSeconds.startTimer();
 
         try {
-          // 1. Generate embedding via DI provider
-          const vector = await embeddingProvider.generate(textToEmbed);
+          // 1. Load authoritative source text from DB if available and verify contentHash
+          const paperRow = await prisma.paper.findUnique({
+            where: { id: paperId },
+            select: { title: true, abstract: true },
+          });
 
-          // 2. Write vector to DB using raw SQL (Prisma doesn't natively support pgvector writes)
+          const authoritativeText = paperRow
+            ? `${paperRow.title}. ${paperRow.abstract || ''}`
+            : textToEmbed || '';
+
+          if (!authoritativeText.trim()) {
+            throw new Error(`No source text available for embedding paper "${paperId}"`);
+          }
+
+          if (job.data.contentHash && paperRow) {
+            const currentHash = QueueManager.computeContentHash(authoritativeText);
+            if (currentHash !== job.data.contentHash) {
+              logger.info(
+                { paperId, expectedHash: job.data.contentHash, currentHash },
+                'EmbeddingWorker: Content changed since job queued; discarding stale embedding job'
+              );
+              return { paperId, status: 'STALE_DISCARDED' };
+            }
+          }
+
+          // 2. Generate and validate embedding against canonical profile
+          const { vector, model, profileId } = await generateValidatedEmbedding(authoritativeText);
+
+          // 2. Atomically write vector + model/profile identity to DB
           const vectorStr = `[${vector.join(',')}]`;
           await prisma.$executeRawUnsafe(
-            `UPDATE "Paper" SET "embedding" = $1::vector, "embeddingStatus" = 'GENERATED', "updatedAt" = NOW() WHERE "id" = $2`,
+            `UPDATE "Paper" SET "embedding" = $1::vector, "embeddingModel" = $2, "embeddingProfileId" = $3, "embeddingStatus" = 'GENERATED', "updatedAt" = NOW() WHERE "id" = $4`,
             vectorStr,
+            model,
+            profileId,
             paperId,
           );
 
           endTimer();
-          logger.info({ paperId }, 'EmbeddingWorker: Embedding stored successfully');
-          return { paperId, status: 'GENERATED' };
+          logger.info({ paperId, model, profileId }, 'EmbeddingWorker: Validated embedding stored');
+          return { paperId, status: 'GENERATED', profileId };
 
         } catch (err: any) {
           endTimer();

@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+process.env.NODE_ENV = 'test';
+process.env.MOCK_LLM = 'true';
+
 // Check if we're running E2E tests based on the CLI arguments
 const isE2E = process.argv.some(arg => arg.includes('tests/e2e') || arg.includes('tests\\e2e'));
 

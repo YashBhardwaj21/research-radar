@@ -79,27 +79,3 @@ async function screenshotOnFail(page: Page, url: string, attempt: number): Promi
     logger.error({ err }, 'Failed to take failure screenshot');
   }
 }
-
-/**
- * Safely clicks an element with retries
- */
-export async function safeClick(page: Page, selector: string, retries = 3): Promise<void> {
-  for (let attempt = 0; attempt < retries; attempt++) {
-    try {
-      await page.waitForSelector(selector, { state: 'visible', timeout: 10000 });
-      await page.click(selector);
-      return;
-    } catch (error: any) {
-      if (attempt === retries - 1) {
-        await screenshotOnFail(page, page.url(), attempt);
-        throw error;
-      }
-      const backoffMs = Math.pow(2, attempt) * 1000;
-      await new Promise(resolve => setTimeout(resolve, backoffMs));
-    }
-  }
-}
-
-export async function waitForNetworkIdle(page: Page, timeoutMs = 5000): Promise<void> {
-  await page.waitForLoadState('networkidle', { timeout: timeoutMs }).catch(() => {});
-}

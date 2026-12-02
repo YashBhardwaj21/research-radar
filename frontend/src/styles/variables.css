@@ -1,0 +1,45 @@
+:root {
+  /* Surfaces & Paper Canvas */
+  --canvas-bg: #F7F7F3;          /* Warm archival paper */
+  --surface-card: #FFFFFF;       /* Clean crisp paper */
+  --surface-subtle: #F0F0EB;     /* Subtle item/tag fill */
+  --surface-active: #E8E8E2;     /* Hover & selected state */
+
+  /* Inks & Typography */
+  --ink-primary: #1A222B;        /* Charcoal text */
+  --ink-secondary: #586370;      /* Secondary metadata/authors */
+  --ink-tertiary: #8C96A3;       /* Captions & subtle labels */
+  --ink-inverted: #FFFFFF;
+
+  /* Restrained Academic Accent */
+  --accent-primary: #315C88;     /* Slate indigo */
+  --accent-hover: #26496C;
+  --accent-subtle: #EBF1F7;      /* Active menu & subtle badges */
+  --accent-border: #9CB7D4;
+
+  /* Borders & Rules */
+  --border-subtle: #E3E3DC;
+  --border-strong: #C9C9BF;
+
+  /* Source Brand Indicators */
+  --source-arxiv: #D94848;
+  --source-pubmed: #2B7A78;
+  --source-openalex: #E77E23;
+
+  /* Graph Relationship Styles */
+  --rel-author: #2B8A3E;         /* Co-authorship (Green) */
+  --rel-similarity: #315C88;     /* Thematic similarity (Indigo) */
+  --rel-citation: #6F42C1;       /* Formal citations (Purple) */
+
+  /* Typography Stacks */
+  --font-serif: "Source Serif 4", "Newsreader", Georgia, serif;
+  --font-sans: "Inter", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", "JetBrains Mono", Consolas, monospace;
+
+  /* Layout Constraints */
+  --sidebar-width: 240px;
+  --content-max-width: 1240px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}

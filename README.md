@@ -45,7 +45,7 @@ graph TD
     EmbedQueue -->|Consume| EmbedWorker[Embedding Worker]
     
     EmbedWorker -->|HTTP| Ollama[Local Ollama]
-    Ollama -->|Vector 768d| EmbedWorker
+    Ollama -->|Vector 1024d| EmbedWorker
     EmbedWorker -->|Update| PG
     
     API -->|Vector Search| PG
@@ -74,7 +74,7 @@ graph TD
 | **`url`** | `String` | Unique | Canonical URL to the paper |
 | **`year`** | `Int` | Nullable | Year of publication |
 | **`sourceId`** | `String` | Foreign Key | References `Source.id` |
-| **`embedding`**| `Vector(768)`| Nullable | Generated `nomic-embed-text` pgvector |
+| **`embedding`**| `Vector(1024)`| Nullable | Generated `qwen3-embedding:0.6b` pgvector |
 
 #### `Author`
 | Column | Type | Constraints | Description |
@@ -104,7 +104,7 @@ graph TD
 | **DB** | PostgreSQL | Relational metadata persistence |
 | **Vector DB** | pgvector | Cosine similarity ranking |
 | **ORM** | Prisma | Type-safe database querying and migrations |
-| **Embeddings** | Ollama | Local inference for `nomic-embed-text` |
+| **Embeddings** | Ollama | Local inference for `qwen3-embedding:0.6b` (1024-d cosine) |
 | **Runtime** | Node.js / TS | Core execution environment |
 | **Container** | Docker | Orchestration for backing services |
 
@@ -133,7 +133,7 @@ src/
 │   └── metrics.ts             # Prometheus counters & histograms
 ├── processing/
 │   ├── Deduplicator.ts        # Levenshtein fuzzy matching & insertion
-│   └── EmbeddingService.ts    # Ollama HTTP client
+│   └── embeddings.ts          # Validated embedding service (Ollama qwen3-embedding:0.6b)
 └── queue/
     ├── worker.ts              # BullMQ scraping consumer
     └── embeddingWorker.ts     # BullMQ vector consumer
@@ -146,9 +146,10 @@ src/
 1. **Clone & Install**
    ```bash
    git clone <repo-url>
-   cd automation
+   cd research-radar
    npm install
    npx playwright install --with-deps
+   cd frontend && npm install && cd ..
    ```
 
 2. **Start Docker Infrastructure** (Postgres + Redis)
@@ -202,7 +203,7 @@ LOG_LEVEL="info"
 4. **Normalization**: DOM data is parsed into a unified JSON format.
 5. **Deduplication**: Payload passes through exact URL/DOI matching and Levenshtein fuzzy-title matching.
 6. **Persistence**: Unique records are saved to PostgreSQL.
-7. **Embedding**: Secondary queue triggers local Ollama to generate a 768d vector.
+7. **Embedding**: Secondary queue triggers local Ollama (`qwen3-embedding:0.6b`) to generate a 1024d vector.
 8. **Semantic Search**: Vectors are mathematically compared (`<=>`) using pgvector and ranked.
 
 ---

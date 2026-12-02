@@ -1,35 +1,43 @@
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { embeddingProfile, TEST_EMBEDDING_PROFILE_ID } from '../src/core/embeddingProfile';
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/pipeline' });
+const dbUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/research_radar';
+
+// Refuse to seed dummy vectors into non-test databases
+const isTestEnv = process.env.NODE_ENV === 'test' || /test/i.test(dbUrl);
+if (!isTestEnv) {
+  throw new Error(
+    'Refusing to run prisma/seed-test.ts against a non-test database. Set NODE_ENV=test or use a test database.'
+  );
+}
+
+const pool = new Pool({ connectionString: dbUrl });
 const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
   console.log('Seeding test database...');
 
-  // 1. Seed Sources
   const arxiv = await prisma.source.upsert({
     where: { name: 'arxiv' },
     update: {},
     create: { name: 'arxiv' },
   });
 
-  const pubmed = await prisma.source.upsert({
+  await prisma.source.upsert({
     where: { name: 'pubmed' },
     update: {},
     create: { name: 'pubmed' },
   });
 
-  // 2. Seed a mock author
   const author = await prisma.author.upsert({
     where: { name: 'Test Author' },
     update: {},
     create: { name: 'Test Author' },
   });
 
-  // 3. Seed a mock paper with an embedding
   const paper = await prisma.paper.upsert({
     where: { url: 'https://arxiv.org/abs/0000.00000' },
     update: {},
@@ -39,17 +47,21 @@ async function main() {
       url: 'https://arxiv.org/abs/0000.00000',
       sourceId: arxiv.id,
       embeddingStatus: 'GENERATED',
+      embeddingModel: 'mock-test',
+      embeddingProfileId: TEST_EMBEDDING_PROFILE_ID,
       authors: {
-        create: [{ authorId: author.id }]
-      }
+        create: [{ authorId: author.id }],
+      },
     },
   });
 
-  // 4. Update the vector manually using raw SQL (Prisma doesn't support pgvector inserts in create)
-  const vectorStr = `[${Array(768).fill(0.1).join(',')}]`;
+  // Deterministic 1024-d mock vector tagged exclusively with TEST_EMBEDDING_PROFILE_ID
+  const vectorStr = `[${Array(embeddingProfile.dimensions).fill(0.1).join(',')}]`;
   await prisma.$executeRawUnsafe(
-    `UPDATE "Paper" SET "embedding" = $1::vector WHERE "id" = $2`,
+    `UPDATE "Paper" SET "embedding" = $1::vector, "embeddingModel" = $2, "embeddingProfileId" = $3, "embeddingStatus" = 'GENERATED' WHERE "id" = $4`,
     vectorStr,
+    'mock-test',
+    TEST_EMBEDDING_PROFILE_ID,
     paper.id
   );
 

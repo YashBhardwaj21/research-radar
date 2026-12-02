@@ -25,6 +25,6 @@ export async function startBullBoard() {
   await app.register(serverAdapter.registerPlugin(), { prefix: '/ui' });
 
   const port = 3001;
-  await app.listen({ port, host: '0.0.0.0' });
-  logger.info({ port, url: `http://localhost:${port}/ui` }, 'Bull Board dev dashboard is running');
+  await app.listen({ port, host: '127.0.0.1' });
+  logger.info({ port, url: `http://127.0.0.1:${port}/ui` }, 'Bull Board dev dashboard is running');
 }

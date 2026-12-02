@@ -1,4 +1,4 @@
-name: CI
+name: Tier 1 Fast PR Gate
 
 on:
   push:
@@ -6,17 +6,106 @@ on:
   pull_request:
     branches: [ "main" ]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 jobs:
-  build:
+  # ──────────────────────────────────────────────────────────────────────────
+  # 1. Path Filtering
+  # ──────────────────────────────────────────────────────────────────────────
+  change-detection:
+    name: Path Filtering
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      sidecar: ${{ steps.filter.outputs.sidecar }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Detect Changed Paths
+        id: filter
+        uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        with:
+          filters: |
+            backend:
+              - 'src/**'
+              - 'prisma/**'
+              - 'prisma.config.ts'
+              - 'package*.json'
+              - 'tsconfig.json'
+              - 'tests/unit/**'
+              - 'tests/integration/**'
+              - 'tests/Deduplicator.spec.ts'
+            frontend:
+              - 'frontend/**'
+              - 'package*.json'
+            sidecar:
+              - 'services/docling-sidecar/**'
+              - 'docker/**'
+              - 'Dockerfile.*'
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 2. Security & Hardcoded Credentials Scanner
+  # ──────────────────────────────────────────────────────────────────────────
+  security-scan:
+    name: Security & Secret Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks Secret Detector
+        uses: gitleaks/gitleaks-action@e851a1ca60ef4441584c0ddc0e86971932759e5f # v2.3.8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+
+      - name: Scan Frontend for Leaked Secrets & Localhost Hardcodes
+        run: |
+          echo "Scanning frontend source for raw localhost and internal IPs..."
+          LEAKED_HOSTS=$(grep -rn "http://localhost" frontend/src/ || true)
+          if [ -n "$LEAKED_HOSTS" ]; then
+            echo "::error::Found hardcoded localhost in frontend client code:"
+            echo "$LEAKED_HOSTS"
+            exit 1
+          fi
+
+          echo "Scanning frontend for dangerous private key references in VITE_ prefix..."
+          LEAKED_KEYS=$(grep -rn "VITE_API_KEY" frontend/ || true)
+          if [ -n "$LEAKED_KEYS" ]; then
+            echo "::error::Found forbidden VITE_API_KEY credential in client code:"
+            echo "$LEAKED_KEYS"
+            exit 1
+          fi
+          echo "Frontend hardcode guard passed."
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 3. Backend Gate: Real ParadeDB, Redis & MinIO Services (Deterministic Mocks)
+  # ──────────────────────────────────────────────────────────────────────────
+  backend-gate:
+    name: Backend Gate (ParadeDB & Unit Tests)
+    needs: [change-detection]
+    if: needs.change-detection.outputs.backend == 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: paradedb/paradedb:latest
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: pipeline
+          POSTGRES_DB: research_radar
         ports:
           - 5432:5432
         options: >-
@@ -24,6 +113,7 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+
       redis:
         image: redis:7-alpine
         ports:
@@ -34,41 +124,137 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
+      minio:
+        image: minio/minio:latest
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+        ports:
+          - 9000:9000
+        command: server /data --console-address ":9001"
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/pipeline
-      POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/pipeline
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/research_radar
       REDIS_URL: redis://localhost:6379/0
-      OLLAMA_BASE_URL: http://localhost:11434
+      STORAGE_DIR: ./storage
+      CI: true
+      MOCK_LLM: 'true'
 
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-    - name: Use Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: '20.x'
-        cache: 'npm'
+      - name: Setup Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5a1 # v4.1.0
+        with:
+          node-version: '20'
+          cache: 'npm'
 
-    - name: Install dependencies
-      run: npm ci
+      - name: Install Dependencies
+        run: npm ci
 
-    - name: Generate Prisma client
-      run: npx prisma generate
+      - name: Validate Prisma Schema
+        run: npx prisma validate
 
-    - name: Run Prisma migrations (check schema validity)
-      run: npx prisma migrate deploy
+      - name: Generate Prisma Client
+        run: npx prisma generate
 
-    - name: Typecheck TypeScript
-      run: npx tsc --noEmit
+      - name: Deploy Prisma Schema (ParadeDB & pgvector Check)
+        run: npx prisma db push --skip-generate
 
-    - name: Build TypeScript
-      run: npm run build
+      - name: Backend Typecheck
+        run: npx tsc --noEmit
 
-    - name: Install Playwright browsers
-      run: npx playwright install --with-deps
+      - name: Install Playwright Browsers
+        run: npx playwright install --with-deps chromium firefox webkit
 
-    - name: Seed test database
-      run: npm run seed:test
+      - name: Execute Deterministic Unit, SSRF & Retrieval Tests
+        run: npx playwright test tests/unit tests/Deduplicator.spec.ts
 
-    - name: Run Playwright Integration tests
-      run: npm run test:integration
+      - name: Upload Test Traces on Failure
+        if: failure()
+        uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
+        with:
+          name: backend-test-results
+          path: test-results/
+          retention-days: 7
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 4. Frontend Gate: Typecheck & Production Build Validation
+  # ──────────────────────────────────────────────────────────────────────────
+  frontend-gate:
+    name: Frontend Gate (Build & Typecheck)
+    needs: [change-detection]
+    if: needs.change-detection.outputs.frontend == 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5a1 # v4.1.0
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Frontend Dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend Typecheck
+        working-directory: frontend
+        run: npx tsc -p tsconfig.app.json --noEmit
+
+      - name: Run Frontend Lint & Schema Check
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Validate Production Build
+        working-directory: frontend
+        env:
+          VITE_API_URL: https://api.researchradar.example.com
+        run: npx vite build
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # 5. Mandatory Aggregator Gate (Point Branch Protection Here)
+  # ──────────────────────────────────────────────────────────────────────────
+  ci-pass:
+    name: CI Aggregator Gate
+    needs: [change-detection, security-scan, backend-gate, frontend-gate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Evaluate Upstream Job Results
+        run: |
+          echo "Evaluating status of all tiered CI jobs..."
+          
+          RESULTS=(
+            "${{ needs.change-detection.result }}"
+            "${{ needs.security-scan.result }}"
+            "${{ needs.backend-gate.result }}"
+            "${{ needs.frontend-gate.result }}"
+          )
+
+          FAILED=0
+          for res in "${RESULTS[@]}"; do
+            echo "Job result: $res"
+            if [ "$res" = "failure" ] || [ "$res" = "cancelled" ]; then
+              FAILED=1
+            fi
+          done
+
+          if [ $FAILED -ne 0 ]; then
+            echo "::error::One or more upstream CI jobs failed or were cancelled."
+            exit 1
+          fi
+
+          echo "All active CI gates passed successfully (or were safely skipped via path filtering)."

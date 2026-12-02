@@ -30,30 +30,22 @@ git commit -m "feat(infra): add Docker Compose stack, centralized config, and st
 ### Commit 2 — Advanced Browser Middleware
 
 ```bash
-git add src/browser/BrowserManager.ts src/browser/NetworkInterceptor.ts src/browser/RequestFilter.ts
-git commit -m "feat(browser): add crash recovery, network interception, and ad/tracker request filtering"
+git add src/browser/BrowserManager.ts src/browser/RequestFilter.ts
+git commit -m "feat(browser): add crash recovery and ad/tracker request filtering"
 ```
 
 ### Commit 3 — Multi-Source Extractors
 
 ```bash
-git add src/extractors/BaseExtractor.ts src/extractors/PubMedExtractor.ts
-git add src/extractors/ArxivExtractor.ts src/extractors/SemanticScholarExtractor.ts
-git commit -m "feat(extractors): implement PubMed, arXiv, and Semantic Scholar extractors"
+git add src/extractors/BaseExtractor.ts src/extractors/PubMedExtractor.ts src/extractors/ArxivExtractor.ts
+git commit -m "feat(extractors): implement PubMed and arXiv extractors"
 ```
 
-### Commit 4 — M1 Verification Script
+### Commit 4 — Foundation Technical Audit
 
 ```bash
-git add src/verify-m1.ts
-git commit -m "test(m1): add Milestone 1 integration verification script"
-```
-
-### Commit 5 — M1 Technical Audit
-
-```bash
-git add docs/audit/milestone_1_technical_audit.md
-git commit -m "docs(audit): add Milestone 1 technical audit report"
+git add docs/audit/foundation_technical_audit.md
+git commit -m "docs(audit): add foundation technical audit report"
 ```
 
 ---
@@ -70,15 +62,15 @@ git commit -m "feat(health): implement sliding-window circuit breaker and worker
 ### Commit 7 — Orchestration Layer
 
 ```bash
-git add src/orchestrator/ExtractorFactory.ts src/orchestrator/JobRunner.ts
-git commit -m "feat(orchestrator): add ExtractorFactory and strict timeout JobRunner"
+git add src/orchestrator/ExtractorFactory.ts
+git commit -m "feat(orchestrator): add ExtractorFactory"
 ```
 
 ### Commit 8 — BullMQ Queue Infrastructure
 
 ```bash
-git add src/queue/QueueManager.ts src/queue/types.ts src/queue/worker.ts src/queue/bull-board.ts
-git commit -m "feat(queue): implement BullMQ scrape queue, idempotent job IDs, worker with graceful shutdown"
+git add src/queue/QueueInfrastructure.ts src/queue/QueueManager.ts src/queue/types.ts src/queue/worker.ts src/queue/bull-board.ts
+git commit -m "feat(queue): implement BullMQ queues, idempotent job IDs, worker with graceful shutdown"
 ```
 
 ### Commit 9 — Prometheus Observability
@@ -88,18 +80,11 @@ git add src/observability/metrics.ts src/observability/metricsServer.ts
 git commit -m "feat(observability): add Prometheus metrics and Fastify /metrics endpoint"
 ```
 
-### Commit 10 — M2 Verification Script
+### Commit 10 — Pipeline Technical Audit
 
 ```bash
-git add src/verify-m2.ts
-git commit -m "test(m2): add Milestone 2 stress test verification script (60-job queue)"
-```
-
-### Commit 11 — M2 Technical Audit
-
-```bash
-git add docs/audit/milestone_2_technical_audit.md
-git commit -m "docs(audit): add Milestone 2 technical audit report"
+git add docs/audit/pipeline_technical_audit.md
+git commit -m "docs(audit): add pipeline technical audit report"
 ```
 
 ---
@@ -113,11 +98,11 @@ git add prisma.config.ts prisma/schema.prisma prisma/migrations/
 git commit -m "feat(db): add normalized Prisma schema with pgvector, enums, HNSW index, and initial migration"
 ```
 
-### Commit 13 — Deduplication & Embedding Service
+### Commit 13 — Deduplication & Validated Embedding Service
 
 ```bash
-git add src/processing/Deduplicator.ts src/processing/EmbeddingService.ts
-git commit -m "feat(processing): add hierarchical deduplicator and Ollama embedding service"
+git add src/processing/Deduplicator.ts src/processing/embeddings.ts src/core/embeddingProfile.ts
+git commit -m "feat(processing): add identifier-aware deduplicator and validated Qwen3 1024-d embedding service"
 ```
 
 ### Commit 14 — Embedding Worker (Two-Stage Pipeline)
@@ -168,13 +153,13 @@ git push origin main
 ### ⬜ Milestone 5 — Demo & Observability (MOST IMPORTANT)
 - Queue Status API (`GET /api/jobs`)
 - Metrics API (`GET /metrics`)
-- Export API (`POST /export` for CSV, JSON, BibTeX)
+- Export API (`POST /api/export` for CSV, JSON, BibTeX, vectors)
 - Swagger Docs (`/docs`)
 - Playwright Failure Replay ⭐ (Store traces, `npm run replay-job`)
 - Block/CAPTCHA Detection (Detect 403/captcha, trigger cooldowns)
 
 ### ⬜ Milestone 6 — Research Intelligence (Optional Enhancements)
-- CitationGraphService (`GET /paper/:id/citations`, `GET /paper/:id/network`)
+- CitationGraphService (`GET /api/paper/:paperId/citations`, `GET /api/paper/:paperId/network`)
 - TrendAnalyzer (`GET /trends?topic=X`)
 - QueryExpansion (Dictionary + synonyms)
 - LLMAnalyzer (Async Ollama summary/keywords)

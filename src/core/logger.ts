@@ -17,6 +17,25 @@ const globalWorkerId = `${os.hostname()}-${process.pid}`;
 
 export const logger = pino({
   level: config.logLevel,
+  redact: {
+    paths: [
+      'req.headers.authorization',
+      'req.headers["x-api-key"]',
+      'headers["x-api-key"]',
+      'apiKey',
+      'password',
+      'token',
+      'fullPrompt',
+      'promptText',
+      'pdfContent',
+      'retrievedPassages',
+      'modelOutput',
+      'signedUrl',
+      '*.apiKey',
+      '*.authorization',
+    ],
+    censor: '[REDACTED_SENSITIVE_DATA]',
+  },
   mixin() {
     const context = logContext.getStore();
     return { worker_id: globalWorkerId, ...context };

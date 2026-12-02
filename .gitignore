@@ -1,22 +1,61 @@
+# Dependencies
 node_modules/
+frontend/node_modules/
+
+# Production & Build Outputs
 dist/
+frontend/dist/
+build/
+*.tsbuildinfo
 
-# Environment Variables
-.env
+# Environment Variables & Secrets
+.env*
+!.env.example
 
-# Playwright & Testing
+# Playwright & Testing Reports
 playwright-report/
 test-results/
+coverage/
 
-# App Generated Data
-logs/
-sessions/
-downloads/
+# Object Storage & App Generated Data (anchored to root so src/storage/ is tracked)
+/storage/
+/storage_local/
+/logs/
+/sessions/
+/downloads/
+/traces/
+ISSUES_LOG.md
 
+# Audit & Internal Documentation
+/docs/
+REPO_HYGIENE_AUDIT.md
+FRONTEND_AUDIT.md
+
+# Prisma Generated Artifacts
 /src/generated/prisma
+.prisma/
 
-# Leftover Debugging & Verification Artifacts
+# Python Virtual Environments & Caches (Docling Sidecar)
+.venv/
+services/docling-sidecar/.venv/
+__pycache__/
+services/docling-sidecar/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.uv/
+
+# Temporary & Audit Scans
+npm-audit-*.json
 debug-*
 verify-*
-traces/
 *.bak
+*.log
+
+# OS & IDE Files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
